@@ -24,7 +24,7 @@ module Foreign.CUDA.Driver.Marshal (
   registerArray, unregisterArray,
 
   -- * Device Allocation
-  mallocArray, allocaArray, free,
+  mallocArray, mallocArrayAsync, allocaArray, allocaArrayAsync, free, freeAsync,
 
   -- * Unified Memory Allocation
   AttachFlag(..),
@@ -254,6 +254,30 @@ mallocArray = doMalloc undefined
 
 
 -- |
+-- Allocate a section of linear memory on the device, and return a reference to
+-- it, with stream ordered semantics.
+-- The memory is sufficient to hold the given number of elements of storable
+-- type. It is suitably aligned for any type, and is not cleared.
+--
+-- <https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MALLOC__ASYNC.html#group__cuda__malloc__async_1ga41acf4131f672a2a75cd93d3241f10cf>
+--
+{-# INLINEABLE mallocArrayAsync #-}
+mallocArrayAsync :: Storable a => Int -> Stream -> IO (DevicePtr a)
+mallocArrayAsync = doMallocAsync undefined
+  where
+    doMallocAsync :: Storable a' => a' -> Int -> Stream -> IO (DevicePtr a')
+    doMallocAsync x !n !stream = resultIfOk =<< cuMemAllocAsync (n * sizeOf x) stream
+
+{-# INLINE cuMemAllocAsync #-}
+{# fun unsafe cuMemAllocAsync
+  { alloca'-  `DevicePtr a' peekDeviceHandle*
+  ,           `Int'
+  , useStream `Stream'                       } -> `Status' cToEnum #}
+  where
+    alloca' !f = F.alloca $ \ !p -> poke p nullPtr >> f (castPtr p)
+
+
+-- |
 -- Execute a computation on the device, passing a pointer to a temporarily
 -- allocated block of memory sufficient to hold the given number of elements of
 -- storable type. The memory is freed when the computation terminates (normally
@@ -269,6 +293,16 @@ allocaArray !n = bracket (mallocArray n) free
 
 
 -- |
+-- Execute a computation on the device, passing a pointer to a temporarily
+-- allocated block of memory sufficient to hold the given number of elements of
+-- storable type. Memory is allocated and freed with stream order semantics.
+--
+{-# INLINEABLE allocaArrayAsync #-}
+allocaArrayAsync :: Storable a => Int -> Stream -> (DevicePtr a -> IO b) -> IO b
+allocaArrayAsync !n !stream = bracket (mallocArrayAsync n stream) (`freeAsync` stream)
+
+
+-- |
 -- Release a section of device memory.
 --
 -- <http://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__MEM.html#group__CUDA__MEM_1g89b3f154e17cc89b6eea277dbdf5c93a>
@@ -280,6 +314,24 @@ free !dp = nothingIfOk =<< cuMemFree dp
 {-# INLINE cuMemFree #-}
 {# fun unsafe cuMemFree
   { useDeviceHandle `DevicePtr a' } -> `Status' cToEnum #}
+
+
+-- |
+-- Release a section of device memory in a stream-ordered fashion.
+--
+-- <https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MALLOC__ASYNC.html#group__cuda__malloc__async_1ga41acf4131f672a2a75cd93d3241f10cf>
+--
+{-# INLINEABLE freeAsync #-}
+freeAsync :: DevicePtr a -> Stream -> IO ()
+freeAsync !dp !stream = nothingIfOk =<< cuMemFreeAsync dp stream
+
+{-# INLINE cuMemFreeAsync #-}
+{# fun unsafe cuMemFreeAsync
+  { useDeviceHandle `DevicePtr a'
+  , useStream `Stream'
+  }
+  ->
+  `Status' cToEnum #}
 
 
 --------------------------------------------------------------------------------
